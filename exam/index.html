@@ -103,7 +103,7 @@ function showErr(box, m) { let e = box.querySelector('.err'); if (!e) { e = docu
 async function busy(btn, box, fn) {
   const t = btn.textContent; btn.disabled = true; btn.textContent = 'Please wait…'; box.querySelector('.err')?.remove();
   try { await fn() } catch (e) {
-    if (e.code === 'auth') { token = ''; if (app.dataset.page === 'admin') keep.set(''); clearInterval(timer); if (dlg.open) dlg.close(); (app.dataset.page === 'admin' ? adminGate : gate)(e.message) }
+    if (e.code === 'auth') { token = ''; if (app.dataset.page === 'admin') keep.set(''); clearInterval(timer); if (dlg.open) dlg.close(); app.dataset.page === 'admin' ? adminGate(e.message) : gate('Your session has ended. Enter the same name and job title to continue the exam.') }
     else showErr(box, e.message || 'Something went wrong.')
   } finally { btn.disabled = false; btn.textContent = t }
 }
@@ -114,20 +114,25 @@ const art = () => { let s = ''; const on = [2, 0, 3, 1, 2, 0, 1]; for (let r = 0
 const gateView = (h, err) => { view(`<main class="gate"><form class="stack" novalidate>${h}</form><div class="art">${art()}</div></main>`); if (err) showErr($('form'), err) };
 
 /* ───── المتقدم ───── */
-let me = {};
-function gate(err) {
-  gateView(`<h1>${esc(info.name)}</h1><p class="soft">Enter your personal email to start the exam.</p>
-  <label>Email<input id="email" type="email" class="ltr" autocomplete="email" inputmode="email" placeholder="name@gmail.com" value="${esc(me.email)}"></label>
-  <button class="btn" type="submit">Continue</button>`, err);
-  onSubmit(async () => { me.email = $('#email').value.trim(); if (!/^[a-z0-9][a-z0-9._%+-]*@[a-z0-9.-]+\.[a-z]{2,}$/i.test(me.email)) throw new Error('Enter a valid email, such as name@gmail.com'); profile() });
+let me = store.get('exam-me') || {};
+// The server needs one stable id per person. It is made from the name and job title, ignoring case, spacing and Arabic spelling variants.
+async function personId(name, job) {
+  const n = v => v.normalize('NFKC').toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(n(name) + '|' + n(job)));
+  return 'p' + [...new Uint8Array(h)].slice(0, 16).map(x => x.toString(16).padStart(2, '0')).join('') + '@name.local';
 }
-function profile() {
-  gateView(`<h1>Your details</h1><p class="soft">They appear in the results list exactly as you type them.</p>
+function gate(err) {
+  gateView(`<h1>${esc(info.name)}</h1><p class="soft">Enter your details to start the exam. They appear in the results list exactly as you type them.</p>
   <label>Full name<input id="name" autocomplete="name" maxlength="80" value="${esc(me.name)}"></label>
   <label>Job title<input id="job" autocomplete="organization-title" maxlength="80" value="${esc(me.job)}"></label>
-  <div class="row"><button class="btn" type="submit">Continue to exams</button><button class="btn txt" type="button" id="back">Change email</button></div>`);
-  $('#back').onclick = () => gate();
-  onSubmit(async () => { me.name = $('#name').value.trim(); me.job = $('#job').value.trim(); const r = await call('enter', me); token = r.token; list(r.exams) });
+  <button class="btn" type="submit">Continue</button>`, err);
+  onSubmit(async () => {
+    const name = $('#name').value.trim(), job = $('#job').value.trim();
+    if (name.length < 3) throw new Error('Enter your full name.');
+    if (job.length < 2) throw new Error('Enter your job title.');
+    me = { name, job }; store.set('exam-me', me);
+    const r = await call('enter', { name, job, email: await personId(name, job) }); token = r.token; list(r.exams);
+  });
 }
 function list(xs) {
   view(`<main class="wrap narrow stack"><h1>Available exams</h1><p class="soft">${esc(me.name)}, ${esc(me.job)}</p><div>${xs.map(x => {
@@ -191,27 +196,27 @@ async function tab(t) {
 function results(d) {
   const names = [...new Map(d.rows.filter(r => r.examId).map(r => [r.examId, r.exam]))];
   shell('results', `<div class="row"><h1>Results</h1><button class="btn alt push" id="re">Refresh</button></div><div class="figs" id="figs"></div>
-  <div class="filters"><input id="s" type="search" aria-label="Search" placeholder="Search name, email or job title"><select id="e" aria-label="Exam"><option value="">All exams</option>${names.map(([i, n]) => `<option value="${esc(i)}">${esc(n)}</option>`).join('')}</select><button class="btn alt" id="csv">Download for Excel</button></div>
-  <table><thead><tr>${['Name', 'Job title', 'Email', 'Exam', 'Score', 'Result', 'Started', ''].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody id="tb"></tbody></table>`);
+  <div class="filters"><input id="s" type="search" aria-label="Search" placeholder="Search name or job title"><select id="e" aria-label="Exam"><option value="">All exams</option>${names.map(([i, n]) => `<option value="${esc(i)}">${esc(n)}</option>`).join('')}</select><button class="btn alt" id="csv">Download for Excel</button></div>
+  <table><thead><tr>${['Name', 'Job title', 'Exam', 'Score', 'Result', 'Started', ''].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody id="tb"></tbody></table>`);
   let shown = [];
   const draw = () => {
     const s = $('#s').value.trim().toLowerCase(), x = $('#e').value;
-    const rs = d.rows.filter(r => (!x || r.examId === x) && (!s || (r.name + ' ' + r.email + ' ' + r.job).toLowerCase().includes(s)));
+    const rs = d.rows.filter(r => (!x || r.examId === x) && (!s || (r.name + ' ' + r.job).toLowerCase().includes(s)));
     shown = rs; const dn = rs.filter(r => r.result), avg = dn.length ? Math.round(dn.reduce((a, r) => a + +r.percent, 0) / dn.length * 10) / 10 + '%' : '-';
     $('#figs').innerHTML = [[new Set(rs.map(r => r.email)).size, 'Visitors'], [rs.filter(r => r.examId).length, 'Started the exam'], [dn.length, 'Submitted'], [avg, 'Average score'], [dn.filter(r => r.result === 'Pass').length, 'Passed']].map(([v, l]) => `<p><b>${v}</b>${l}</p>`).join('');
-    $('#tb').innerHTML = rs.map(r => `<tr><td data-l="Name"><b dir="auto">${esc(r.name)}</b></td><td data-l="Job title"><bdi>${esc(r.job)}</bdi></td><td data-l="Email"><span class="ltr">${esc(r.email)}</span></td><td data-l="Exam">${esc(r.exam || '-')}</td><td data-l="Score">${r.result ? `<span><b>${esc(r.score)}</b> of ${esc(r.total)} (${esc(r.percent)}%)</span>` : '-'}</td><td data-l="Result">${r.result ? `<span><span class="${r.result === 'Pass' ? 'pass' : 'fail'}">${esc(r.result)}</span>${r.status === 'Submitted late' ? ' <span class="small">(late)</span>' : ''}</span>` : `<span class="soft">${r.status === 'Registered' ? 'Not started' : 'Not submitted'}</span>`}</td><td data-l="Started"><span class="ltr">${esc(r.start)}</span></td><td data-l=""><button class="btn txt" data-r="${esc(r.id)}">Details</button></td></tr>`).join('') || `<tr><td colspan="8">${d.rows.length ? 'No matching results.' : 'No visitors yet. Share the exam link to start.'}</td></tr>`;
+    $('#tb').innerHTML = rs.map(r => `<tr><td data-l="Name"><b dir="auto">${esc(r.name)}</b></td><td data-l="Job title"><bdi>${esc(r.job)}</bdi></td><td data-l="Exam">${esc(r.exam || '-')}</td><td data-l="Score">${r.result ? `<span><b>${esc(r.score)}</b> of ${esc(r.total)} (${esc(r.percent)}%)</span>` : '-'}</td><td data-l="Result">${r.result ? `<span><span class="${r.result === 'Pass' ? 'pass' : 'fail'}">${esc(r.result)}</span>${r.status === 'Submitted late' ? ' <span class="small">(late)</span>' : ''}</span>` : `<span class="soft">${r.status === 'Registered' ? 'Not started' : 'Not submitted'}</span>`}</td><td data-l="Started"><span class="ltr">${esc(r.start)}</span></td><td data-l=""><button class="btn txt" data-r="${esc(r.id)}">Details</button></td></tr>`).join('') || `<tr><td colspan="7">${d.rows.length ? 'No matching results.' : 'No visitors yet. Share the exam link to start.'}</td></tr>`;
     app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => detail(rs.find(r => r.id === b.dataset.r)));
   };
   $('#s').oninput = $('#e').onchange = draw; $('#csv').onclick = () => {
     const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"' };
-    const head = ['Name', 'Job title', 'Email', 'Exam', 'Score', 'Out of', 'Percent', 'Result', 'Status', 'Started', 'Submitted', 'Minutes'];
-    const csv = '\ufeff' + [head, ...shown.map(r => [r.name, r.job, r.email, r.exam, r.score, r.total, r.percent, r.result, r.status === 'Registered' ? 'Not started' : r.status, r.start, r.end, r.mins])].map(l => l.map(q).join(',')).join('\r\n');
+    const head = ['Name', 'Job title', 'Exam', 'Score', 'Out of', 'Percent', 'Result', 'Status', 'Started', 'Submitted', 'Minutes'];
+    const csv = '\ufeff' + [head, ...shown.map(r => [r.name, r.job, r.exam, r.score, r.total, r.percent, r.result, r.status === 'Registered' ? 'Not started' : r.status, r.start, r.end, r.mins])].map(l => l.map(q).join(',')).join('\r\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'exam-results.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   $('#re').onclick = e => busy(e.target, $('main'), () => tab('results')); draw();
 }
 function detail(r) {
-  dlg.innerHTML = `<div class="stack"><h2>${esc(r.name)}</h2><p class="soft">${esc(r.exam || r.email)}${r.end ? ` · ${esc(r.mins)} min` : ''}</p><div>${r.details.map((q, i) => `<div class="ans"><b>${i + 1}. ${esc(q.q)}</b><p class="${q.ok ? 'pass' : 'fail'}">${q.ok ? 'Correct' : 'Incorrect'}: ${esc(q.a || 'No answer')}</p>${q.ok ? '' : `<p>Correct answer: ${esc(q.c)}</p>`}</div>`).join('') || '<p>This person has not submitted answers.</p>'}</div><div class="row"><button class="btn" id="c">Close</button><button class="btn txt" id="del">Delete and allow a new attempt</button></div></div>`;
+  dlg.innerHTML = `<div class="stack"><h2>${esc(r.name)}</h2><p class="soft">${esc(r.job)}${r.exam ? ' · ' + esc(r.exam) : ''}${r.end ? ` · ${esc(r.mins)} min` : ''}</p><div>${r.details.map((q, i) => `<div class="ans"><b>${i + 1}. ${esc(q.q)}</b><p class="${q.ok ? 'pass' : 'fail'}">${q.ok ? 'Correct' : 'Incorrect'}: ${esc(q.a || 'No answer')}</p>${q.ok ? '' : `<p>Correct answer: ${esc(q.c)}</p>`}</div>`).join('') || '<p>This person has not submitted answers.</p>'}</div><div class="row"><button class="btn" id="c">Close</button><button class="btn txt" id="del">Delete and allow a new attempt</button></div></div>`;
   dlg.querySelector('#c').onclick = () => dlg.close();
   dlg.querySelector('#del').onclick = () => ask('Delete this result?', `This permanently deletes the attempt by ${r.name}, who can then take the exam again.`, 'Delete', (b, box) => busy(b, box, async () => { await call('deleteResult', { id: r.id }); await tab('results'); dlg.close() }));
   dlg.showModal(); dlg.scrollTop = 0;
